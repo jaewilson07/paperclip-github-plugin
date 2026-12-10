@@ -12632,6 +12632,18 @@ async function pushPaperclipIssueToGitHub(
       target.mapping = matching[0];
       repository = requireRepositoryReference(matching[0].repositoryUrl);
       target.repositoryUrl = repository.url;
+      // The push publishes the ticket's title and description, so anything not confirmed private is refused.
+      const client = await getOctokit();
+      const { data: remote } = await client.rest.repos.get({
+        owner: repository.owner,
+        repo: repository.repo,
+        headers: { 'X-GitHub-Api-Version': GITHUB_API_VERSION }
+      });
+      if (remote.private !== true) {
+        throw new PushIssueRefusedError(
+          `${repository.owner}/${repository.repo} is not private, so ${issue.identifier} was not pushed: its title and description would be published. File the GitHub issue by hand with public wording, then link it.`
+        );
+      }
       return { host: GITHUB_FORGE_HOST, repository: `${repository.owner}/${repository.repo}` };
     },
     async findIssueByMarker(_target, marker) {

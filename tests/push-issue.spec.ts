@@ -149,6 +149,9 @@ test('push_issue_to_github is declared and works through the agent tool harness'
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url);
+    if (url.pathname === '/repos/acme/widgets') {
+      return jsonResponse({ private: true });
+    }
     if (url.pathname === '/search/issues') {
       return jsonResponse({ total_count: 0, incomplete_results: false, items: [] });
     }
