@@ -475,6 +475,8 @@ interface ImportedIssueRecord {
   descriptionHash?: string;
   /** Hash pair of the texts a description-drift comment was last posted for. */
   descriptionDriftKey?: string;
+  /** Set by the push: the ticket was filed in Paperclip, so sync never writes its description. */
+  pushedFromPaperclip?: boolean;
   repositoryUrl?: string;
   paperclipProjectId?: string;
   companyId?: string;
@@ -7111,7 +7113,8 @@ function normalizeImportRegistry(value: unknown): ImportedIssueRecord[] {
         ...(pendingRemoteActionWake ? { pendingRemoteActionWake } : {}),
         ...(activationPending ? { activationPending: true } : {}),
         ...(descriptionHash ? { descriptionHash } : {}),
-        ...(descriptionDriftKey ? { descriptionDriftKey } : {})
+        ...(descriptionDriftKey ? { descriptionDriftKey } : {}),
+        ...(record.pushedFromPaperclip === true ? { pushedFromPaperclip: true } : {})
       };
     })
     .filter((entry): entry is ImportedIssueRecord => entry !== null);
@@ -12515,7 +12518,7 @@ function createInterimGitHubForgeLinkStore(
         const importRegistry = normalizeImportRegistry(await ctx.state.get(IMPORT_REGISTRY_SCOPE));
         upsertImportedIssueRecord(
           importRegistry,
-          buildImportedIssueRecord(mapping, githubIssue, paperclipIssueId, new Date().toISOString())
+          { ...buildImportedIssueRecord(mapping, githubIssue, paperclipIssueId, new Date().toISOString()), pushedFromPaperclip: true }
         );
         await ctx.state.set(IMPORT_REGISTRY_SCOPE, importRegistry);
       }
@@ -14048,6 +14051,9 @@ async function synchronizePaperclipIssueDescriptionWithDriftGuard(
   }
 ): Promise<{ updated: boolean; drifted: boolean }> {
   const { importedIssue, githubIssue } = params;
+  if (importedIssue.pushedFromPaperclip) {
+    return { updated: false, drifted: false };
+  }
   const nextDescription = buildPaperclipIssueDescription(githubIssue, params.linkedPullRequestNumbers);
   const decision = decideDescriptionDrift({
     currentDescription: params.currentDescription,

@@ -103,6 +103,7 @@ The plugin MUST persist repository mappings, company-scoped advanced issue defau
 - Imported issue descriptions MUST also retain a machine-readable hidden marker for the source GitHub issue URL so agents and repair paths can still recognize imported issues when plugin-owned entity or registry state is missing.
 - GitHub repository, issue, PR, label, and sync metadata SHOULD move into a dedicated issue detail surface instead of being prepended into the issue description.
 - Repeated sync runs MUST continue reconciling imported Paperclip issue descriptions against the latest GitHub issue body.
+- Sync MUST NOT write the description of an issue that was pushed from Paperclip to GitHub; after the push the two bodies are edited independently.
 - Direct Paperclip REST calls from manual setup or sync actions MUST use the current browser origin by default. When the GitHub Sync settings page's optional Worker Paperclip API URL field is filled, the settings UI MUST persist it into plugin config `paperclipApiBaseUrl` and the worker/action path MUST use that configured origin instead of browser origin.
 - The worker MUST treat the plugin-configured Paperclip API origin as the trusted source for direct authenticated Paperclip REST calls, and MUST reject ad hoc action inputs that point at a different origin.
 - The worker MUST NOT rely on a Paperclip process environment variable named `PAPERCLIP_API_URL`; release-target e2e verification uses an explicit Worker Paperclip API URL because plugin worker runtime environments do not guarantee that process variable.
