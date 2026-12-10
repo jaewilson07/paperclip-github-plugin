@@ -20,3 +20,4 @@ This is a fork of [alvarosanchez/paperclip-github-plugin](https://github.com/alv
 - Job `push.ready-for-agent` runs every minute. It pushes Paperclip issues that carry the `ready-for-agent` label (case-insensitive), are not done or cancelled, sit in a project with a mapped repository and have no GitHub link. Unlabelled issues are never pushed.
 - Action `issue.pushNowIfReady` (`companyId`, `issueId`) applies the same rules to one issue without waiting for the tick. `issue.pushToGitHub` stays the unconditional manual push.
 - A failed push stores no link. It is commented on the ticket once per distinct error, then retried on every tick; the marker search in the push prevents a duplicate GitHub issue.
+- A push to a repository that is not private is refused, because it would publish the ticket text.

@@ -23,6 +23,7 @@ test('sync leaves the description of a pushed Paperclip issue alone', async (t) 
     const url = new URL(typeof input === 'string' ? input : input.url ?? String(input));
     const method = init?.method ?? 'GET';
     if (url.pathname === '/search/issues') return json({ items: [] });
+    if (url.pathname === '/repos/o/r') return json({ private: true });
     if (url.pathname === '/repos/o/r/issues' && method === 'POST') {
       const b = JSON.parse(String(init.body));
       gh.push({ id: 1, number: 1, title: b.title, body: b.body, html_url: 'https://github.com/o/r/issues/1', state: 'open', comments: 0, labels: [] });
