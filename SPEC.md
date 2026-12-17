@@ -158,6 +158,15 @@ The plugin MUST persist repository mappings, company-scoped advanced issue defau
 - The plugin MUST expose `get_issue_interaction_summary` for authenticated agents. The tool MUST verify the Paperclip issue in the authenticated run company, accept an optional maximum 30-day UTC `[from,to)` range, return deterministic bounded counts/transitions/repeat-and-reversal signals with dimensioned plugin-ledger/Paperclip-core/external-GitHub coverage and limitations, and perform no historical backfill. Malformed rows, conflicting logical keys, or a bounded ledger-scan cutoff MUST make plugin-ledger coverage incomplete and be reported in integrity metadata.
 - When the SDK supports comment annotations, the plugin SHOULD render the referenced GitHub issue and PR links as a comment annotation attached to those sync-created comments.
 
+### Pull request work products (DAT-3171)
+
+- After every scheduled sync run, the worker MUST attach pull requests that name a Paperclip issue to that issue as `pull_request` work products, for every company that has a GitHub token, in any repository that token can read, whether or not the repository is mapped. This pass MUST NOT map a repository, import issues or create issues.
+- A pull request names an issue when its title, body or head branch contains `<PREFIX>-<n>` (the company's issue prefix, case-insensitive, on word boundaries). Identifiers resolve inside the PR's company only; an unknown identifier, or one from another company, attaches nothing and is not an error.
+- Discovery lists repositories by most recent push and pull requests by most recent update, from a per-company watermark kept in plugin state (first run looks back 14 days). The watermark advances only when a pass finishes without errors.
+- Attach is idempotent: a work product is matched by normalized pull request URL. Records the plugin creates carry `metadata.source = "paperclip-github-plugin"`; only those records are updated (status `draft`/`active`/`merged`/`closed`, and title). A work product attached by hand is never duplicated or overwritten.
+- Failures in this pass MUST be logged and MUST NOT fail or block the sync job.
+- Writes go through the host REST API (`POST /api/issues/:id/work-products`, `PATCH /api/work-products/:id`) because the plugin SDK has no work-product API. Logic lives in `src/pr-work-products.ts`; `tests/pr-work-products.spec.ts` covers each rule against a fake client.
+
 ## Project binding behavior
 
 - Saving a mapping MUST create or reuse the target Paperclip project.
