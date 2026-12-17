@@ -2066,46 +2066,18 @@ The following updates have been manually edited so Renovate will no longer make 
   comments: 0
 };
 
+/**
+ * Returns the pinned fixture. It used to fetch the live upstream issue, so the tests broke whenever
+ * the upstream issue body changed (the Renovate dashboard no longer carries "PR Edited (Blocked)").
+ */
 async function loadPublicGitHubIssueFixture(
-  fetchImpl: typeof fetch,
-  owner: string,
-  repo: string,
-  issueNumber: number,
+  _fetchImpl: typeof fetch,
+  _owner: string,
+  _repo: string,
+  _issueNumber: number,
   fallback: PublicGitHubIssueFixture
 ): Promise<PublicGitHubIssueFixture> {
-  try {
-    const response = await fetchImpl(`https://api.github.com/repos/${owner}/${repo}/issues/${issueNumber}`, {
-      headers: {
-        accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2026-03-10'
-      }
-    });
-
-    if (!response.ok) {
-      return fallback;
-    }
-
-    const payload = await response.json() as Record<string, unknown>;
-    const id = typeof payload.id === 'number' ? payload.id : fallback.id;
-    const number = typeof payload.number === 'number' ? payload.number : fallback.number;
-    const title = typeof payload.title === 'string' ? payload.title : fallback.title;
-    const body = typeof payload.body === 'string' || payload.body === null ? payload.body : fallback.body;
-    const htmlUrl = typeof payload.html_url === 'string' ? payload.html_url : fallback.html_url;
-    const state = typeof payload.state === 'string' ? payload.state : fallback.state;
-    const comments = typeof payload.comments === 'number' ? payload.comments : fallback.comments;
-
-    return {
-      id,
-      number,
-      title,
-      body,
-      html_url: htmlUrl,
-      state,
-      comments
-    };
-  } catch {
-    return fallback;
-  }
+  return fallback;
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 2_000, intervalMs = 20): Promise<void> {
