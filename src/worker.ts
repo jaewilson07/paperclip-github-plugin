@@ -35,6 +35,12 @@ import {
   type PublishLocalBranchInput,
   type PublishedBranch
 } from './git-branch-publisher.ts';
+import {
+  discoverAndAttachPullRequests,
+  type PullRequestSnapshot,
+  type PullRequestSource,
+  type WorkProductClient
+} from './pr-work-products.js';
 import { parseRepositoryReference, type ParsedRepositoryReference } from './github-repo.ts';
 import {
   buildIssueInteractionSummary,
@@ -21908,6 +21914,170 @@ function shouldRunScheduledSync(settings: GitHubSyncSettings, scheduledAt?: stri
   return now - lastCheckedAt >= settings.scheduleFrequencyMinutes * 60_000;
 }
 
+const PR_WORK_PRODUCT_STATE_SCOPE = {
+  scopeKind: 'instance' as const,
+  stateKey: 'paperclip-github-plugin-pr-work-products'
+};
+const PR_WORK_PRODUCT_FIRST_RUN_LOOKBACK_MS = 14 * 24 * 60 * 60_000;
+const PR_WORK_PRODUCT_WATERMARK_OVERLAP_MS = 5 * 60_000;
+const PR_WORK_PRODUCT_PAGE_SIZE = 100;
+
+function createPaperclipWorkProductClient(baseUrl: string, companyId: string): WorkProductClient {
+  const call = async <T>(path: string, init: RequestInit | undefined, label: string, bodyRequired = true): Promise<T | null> => {
+    const response = await fetchPaperclipApi(
+      new URL(path, baseUrl).toString(),
+      { ...init, headers: { accept: 'application/json', 'content-type': 'application/json', ...(init?.headers ?? {}) } },
+      { companyId }
+    );
+    if (response.status === 404) {
+      return null;
+    }
+    const payload = await readPaperclipApiJsonResponse<T>(response, { operationLabel: label, bodyRequired });
+    if (payload.failure) {
+      throw new Error(payload.failure.errorMessage ?? `Paperclip ${label} API failed with ${payload.failure.status}.`);
+    }
+    return payload.data ?? null;
+  };
+
+  return {
+    async resolveIssue(identifier) {
+      const issue = await call<{ id?: string; companyId?: string }>(
+        `/api/issues/${encodeURIComponent(identifier)}`, { method: 'GET' }, 'issue lookup'
+      );
+      return issue?.id && issue.companyId ? { id: issue.id, companyId: issue.companyId } : null;
+    },
+    async listWorkProducts(issueId) {
+      return (await call<Awaited<ReturnType<WorkProductClient['listWorkProducts']>>>(
+        `/api/issues/${issueId}/work-products`, { method: 'GET' }, 'work product list'
+      )) ?? [];
+    },
+    async createWorkProduct(issueId, input) {
+      await call(`/api/issues/${issueId}/work-products`, { method: 'POST', body: JSON.stringify(input) }, 'work product create');
+    },
+    async updateWorkProduct(workProductId, patch) {
+      await call(`/api/work-products/${workProductId}`, { method: 'PATCH', body: JSON.stringify(patch) }, 'work product update');
+    }
+  };
+}
+
+function createOctokitPullRequestSource(octokit: Octokit): PullRequestSource {
+  const sinceMs = (since: string) => Date.parse(since);
+  return {
+    async listRepositoriesPushedSince(since) {
+      const repositories: string[] = [];
+      for (let page = 1; ; page += 1) {
+        const { data } = await octokit.rest.repos.listForAuthenticatedUser({
+          sort: 'pushed', direction: 'desc', per_page: PR_WORK_PRODUCT_PAGE_SIZE, page
+        });
+        for (const repo of data) {
+          if (repo.pushed_at && Date.parse(repo.pushed_at) < sinceMs(since)) {
+            return repositories;
+          }
+          repositories.push(repo.full_name);
+        }
+        if (data.length < PR_WORK_PRODUCT_PAGE_SIZE) {
+          return repositories;
+        }
+      }
+    },
+    async listPullRequestsUpdatedSince(repository, since) {
+      const [owner, repo] = repository.split('/');
+      const pulls: PullRequestSnapshot[] = [];
+      for (let page = 1; owner && repo; page += 1) {
+        const { data } = await octokit.rest.pulls.list({
+          owner, repo, state: 'all', sort: 'updated', direction: 'desc', per_page: PR_WORK_PRODUCT_PAGE_SIZE, page
+        });
+        for (const pull of data) {
+          if (Date.parse(pull.updated_at) < sinceMs(since)) {
+            return pulls;
+          }
+          pulls.push({
+            repository,
+            number: pull.number,
+            url: pull.html_url,
+            title: pull.title,
+            body: pull.body,
+            headRef: pull.head.ref,
+            state: pull.state === 'closed' ? 'closed' : 'open',
+            merged: Boolean(pull.merged_at),
+            draft: Boolean(pull.draft)
+          });
+        }
+        if (data.length < PR_WORK_PRODUCT_PAGE_SIZE) {
+          break;
+        }
+      }
+      return pulls;
+    }
+  };
+}
+
+/**
+ * Attach PRs that name a Paperclip issue as `pull_request` work products, for every company that has a
+ * GitHub token, in any repo that token can read (mapped or not). Fail-soft: logs and moves on.
+ */
+async function syncPullRequestWorkProducts(ctx: PluginSetupContext): Promise<void> {
+  const settings = normalizeSettings(await ctx.state.get(SETTINGS_SCOPE));
+  const companyIds = new Set<string>();
+  for (const target of await listScheduledSyncTargets(ctx, settings)) {
+    const id = normalizeCompanyId(target?.companyId);
+    if (id) companyIds.add(id);
+  }
+  for (const id of Object.keys(settings.githubTokenRefs ?? {})) {
+    const normalized = normalizeCompanyId(id);
+    if (normalized) companyIds.add(normalized);
+  }
+
+  const stored = await ctx.state.get(PR_WORK_PRODUCT_STATE_SCOPE);
+  const watermarks: Record<string, string> =
+    stored && typeof stored === 'object' ? { ...(stored as Record<string, string>) } : {};
+
+  for (const companyId of companyIds) {
+    const startedAt = Date.now();
+    try {
+      const config = await getResolvedConfig(ctx, companyId);
+      const baseUrl = getConfiguredPaperclipApiBaseUrl(settings, config, companyId);
+      const token = await resolveGithubToken(ctx, { companyId, settings, config });
+      if (!baseUrl || !token) {
+        continue;
+      }
+      const client = createPaperclipWorkProductClient(baseUrl, companyId);
+      const company = await fetchPaperclipApi(new URL(`/api/companies/${companyId}`, baseUrl).toString(), {
+        method: 'GET', headers: { accept: 'application/json' }
+      }, { companyId });
+      const companyPayload = await readPaperclipApiJsonResponse<{ issuePrefix?: string }>(company, { operationLabel: 'company' });
+      const issuePrefix = companyPayload.data?.issuePrefix?.trim();
+      if (!issuePrefix) {
+        continue;
+      }
+
+      const since = watermarks[companyId] ?? new Date(startedAt - PR_WORK_PRODUCT_FIRST_RUN_LOOKBACK_MS).toISOString();
+      const result = await discoverAndAttachPullRequests({
+        source: createOctokitPullRequestSource(createGitHubOctokit(ctx, token, { logFailures: false })),
+        companyId, issuePrefix, client, since
+      });
+      ctx.logger.info('GitHub Sync attached pull requests as work products.', {
+        companyId,
+        repositoriesScanned: result.repositoriesScanned,
+        pullRequestsScanned: result.pullRequestsScanned,
+        created: result.created.length,
+        updated: result.updated.length,
+        errors: result.errors.length
+      });
+      if (result.errors.length === 0) {
+        watermarks[companyId] = new Date(startedAt - PR_WORK_PRODUCT_WATERMARK_OVERLAP_MS).toISOString();
+      } else {
+        ctx.logger.warn('GitHub Sync could not attach some pull requests; the watermark was not advanced.', {
+          companyId, errors: result.errors.slice(0, 5)
+        });
+      }
+    } catch (error) {
+      ctx.logger.warn('GitHub Sync pull request work-product pass failed.', { companyId, error: getErrorMessage(error) });
+    }
+  }
+  await ctx.state.set(PR_WORK_PRODUCT_STATE_SCOPE, watermarks);
+}
+
 async function listScheduledSyncTargets(
   ctx: PluginSetupContext,
   settings: GitHubSyncSettings
@@ -25631,6 +25801,16 @@ const plugin = definePlugin({
     registerGitHubAgentTools(ctx);
 
     ctx.jobs.register('sync.github-issues', async (job) => {
+      try {
+        return await runScheduledGitHubSync(job);
+      } finally {
+        await syncPullRequestWorkProducts(ctx).catch((error) => {
+          ctx.logger.warn('GitHub Sync pull request work-product pass failed.', { error: getErrorMessage(error) });
+        });
+      }
+    });
+
+    const runScheduledGitHubSync = async (job: { trigger?: string; scheduledAt?: string }) => {
       const settings = normalizeSettings(await ctx.state.get(SETTINGS_SCOPE));
       const trigger = job.trigger === 'retry' ? 'retry' : 'schedule';
       const scheduledTargets = await listScheduledSyncTargets(ctx, settings);
@@ -25656,7 +25836,7 @@ const plugin = definePlugin({
           ...(target ? { target } : {})
         });
       }
-    });
+    };
   },
   async onApiRequest(input) {
     if (!pluginRuntimeContext) {
